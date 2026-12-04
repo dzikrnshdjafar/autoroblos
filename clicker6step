@@ -1,0 +1,547 @@
+local Players = game:GetService("Players")
+local StarterGui = game:GetService("StarterGui")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local GuiService = game:GetService("GuiService")
+local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
+
+-- Pengaturan jeda awal & tombol Start/Stop
+local JEDA_AWAL_DETIK = 10      -- Jeda 10 detik setelah script dieksekusi sebelum mulai langkah 1
+local TEXT_START = "START"
+local TEXT_STOP = "STOP"
+local JEDA_STOP_DETIK = 17 * 60 -- 17 menit (1020 detik)
+local JEDA_ULANG_DETIK = 5     -- 5 detik setelah klik Stop sebelum Start lagi
+local OFFSET_Y_EXTRA = 2
+
+-- Pengaturan navigasi panel
+local NAMA_ROOT_GUI = "Chloeex"
+
+-- Inventory & Auto Gift
+local NAMA_TAB_INVENTORY = "INVENTORY"
+local INDEX_TAB_INVENTORY_FALLBACK = 7
+local TEKS_SECTION_GIFT = "AUTOMATION GIFT"
+local TEKS_TOGGLE_GIFT = "AUTO GIFT 1 ENABLED"
+local JEDA_INVENTORY_KE_GIFT = 2
+local JEDA_GIFT_KE_TOGGLE = 1
+local JEDA_TOGGLE_KE_LVMUT = 2
+
+-- LV/MUT & Status & Control
+local NAMA_TAB_LVMUT = "LV/MUT"
+local INDEX_TAB_LVMUT_FALLBACK = 4
+local INDEX_SCROLLAYERS_LVMUT = 4
+local INDEX_SECTION_STATUS = 2
+local JEDA_LVMUT_KE_SECTION = 2
+
+local autoklikAktif = true
+local siklusId = 0
+local toggleBtn = nil
+
+local function notif(judul, pesan)
+	pcall(function()
+		StarterGui:SetCore("SendNotification", {
+			Title = judul,
+			Text = pesan,
+			Duration = 5
+		})
+	end)
+end
+
+local function formatWaktu(detik)
+	local sisa = math.max(0, math.floor(detik))
+	local menit = math.floor(sisa / 60)
+	local dtk = sisa % 60
+	return string.format("%02d:%02d", menit, dtk)
+end
+
+local function setTeksTombol(teks)
+	if toggleBtn and toggleBtn.Parent then
+		toggleBtn.Text = teks
+	end
+end
+
+local function setVisualTombolAktif(aktif)
+	if not toggleBtn or not toggleBtn.Parent then return end
+	if aktif then
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(28, 145, 72)
+	else
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(185, 38, 38)
+		toggleBtn.Text = "AUTOCLICK: OFF"
+	end
+end
+
+local function findCI(parent, name)
+	if not parent then return nil end
+	local exact = parent:FindFirstChild(name)
+	if exact then return exact end
+	local lower = string.lower(name)
+	for _, child in ipairs(parent:GetChildren()) do
+		if string.lower(child.Name) == lower then
+			return child
+		end
+	end
+	return nil
+end
+
+local function isVisibleOnScreen(guiObj)
+	if not guiObj or not guiObj.Parent then return false end
+	if guiObj.AbsoluteSize.X <= 0 or guiObj.AbsoluteSize.Y <= 0 then return false end
+	local cur = guiObj
+	while cur and cur ~= playerGui do
+		if cur:IsA("GuiObject") and not cur.Visible then
+			return false
+		end
+		if cur:IsA("ScreenGui") and not cur.Enabled then
+			return false
+		end
+		cur = cur.Parent
+	end
+	return true
+end
+
+local function simulateTapOnScreen(btn)
+	if not btn or not btn:IsA("GuiObject") then return end
+	local pos = btn.AbsolutePosition
+	local size = btn.AbsoluteSize
+	if size.X <= 0 or size.Y <= 0 then return end
+
+	local insetTop = GuiService:GetGuiInset().Y
+	local centerX = pos.X + (size.X / 2)
+	local centerY = pos.Y + (size.Y / 2) + insetTop + OFFSET_Y_EXTRA
+
+	pcall(function()
+		VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, true, game, 1)
+		task.wait(0.06)
+		VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, false, game, 1)
+	end)
+end
+
+local function clickButton(btn)
+	if not btn then return end
+	local events = { "MouseButton1Click", "MouseButton1Down", "MouseButton1Up", "Activated" }
+	for _, eventName in ipairs(events) do
+		local signal = btn[eventName]
+		if signal then
+			if getconnections then
+				for _, conn in ipairs(getconnections(signal)) do
+					pcall(function() conn:Fire() end)
+				end
+			end
+			if firesignal then
+				pcall(function() firesignal(signal) end)
+			end
+		end
+	end
+	simulateTapOnScreen(btn)
+end
+
+local function getMainPanel()
+	local chloeex = findCI(playerGui, NAMA_ROOT_GUI)
+	if not chloeex then return nil end
+	local holder = findCI(chloeex, "DropShadowHolder")
+	local shadow = holder and findCI(holder, "DropShadow")
+	return shadow and findCI(shadow, "Main")
+end
+
+local function getFullscreenButton(main)
+	local top = main and findCI(main, "Top")
+	return top and findCI(top, "FULLSCREEN")
+end
+
+local function cariTabByNamaAtauIndex(main, namaTarget, indexFallback)
+	local layersTab = main and findCI(main, "LayersTab")
+	if not layersTab then return nil end
+
+	local listTab = {}
+	for _, desc in ipairs(layersTab:GetDescendants()) do
+		if (desc:IsA("TextButton") or desc:IsA("ImageButton")) and desc ~= toggleBtn then
+			table.insert(listTab, desc)
+			if desc:IsA("TextButton") and string.find(string.upper(tostring(desc.Text or "")), string.upper(namaTarget), 1, true) then
+				return desc
+			end
+			for _, lbl in ipairs(desc:GetDescendants()) do
+				if (lbl:IsA("TextLabel") or lbl:IsA("TextButton")) and string.find(string.upper(tostring(lbl.Text or "")), string.upper(namaTarget), 1, true) then
+					return desc
+				end
+			end
+		end
+	end
+
+	table.sort(listTab, function(a, b)
+		if math.abs(a.AbsolutePosition.Y - b.AbsolutePosition.Y) > 8 then
+			return a.AbsolutePosition.Y < b.AbsolutePosition.Y
+		end
+		return a.AbsolutePosition.X < b.AbsolutePosition.X
+	end)
+
+	return listTab[indexFallback]
+end
+
+local function getActiveScrolLayersDenganTeks(main, teksCari, indexFallback)
+	local layers = main and findCI(main, "Layers")
+	local layersReal = layers and findCI(layers, "LayersReal")
+	local layersFolder = layersReal and findCI(layersReal, "LayersFolder")
+	if not layersFolder then return nil end
+
+	for _, child in ipairs(layersFolder:GetChildren()) do
+		if string.lower(child.Name) == "scrollayers" and child:IsA("GuiObject") then
+			if child.Visible and child.AbsoluteSize.X > 0 and child.AbsoluteSize.Y > 0 then
+				for _, desc in ipairs(child:GetDescendants()) do
+					if (desc:IsA("TextLabel") or desc:IsA("TextButton")) then
+						if string.find(string.upper(tostring(desc.Text or "")), string.upper(teksCari), 1, true) then
+							return child
+						end
+					end
+				end
+			end
+		end
+	end
+
+	local scrolls = {}
+	for _, c in ipairs(layersFolder:GetChildren()) do
+		if string.lower(c.Name) == "scrollayers" then
+			table.insert(scrolls, c)
+		end
+	end
+	return scrolls[indexFallback]
+end
+
+local function getScrolLayersKe(main, n)
+	local layers = main and findCI(main, "Layers")
+	local layersReal = layers and findCI(layers, "LayersReal")
+	local layersFolder = layersReal and findCI(layersReal, "LayersFolder")
+	if not layersFolder then return nil end
+
+	local scrolls = {}
+	for _, c in ipairs(layersFolder:GetChildren()) do
+		if string.lower(c.Name) == "scrollayers" then
+			table.insert(scrolls, c)
+		end
+	end
+	return scrolls[n]
+end
+
+local function cariSectionByTeks(scroll, teksSection)
+	if not scroll then return nil, nil end
+	for _, desc in ipairs(scroll:GetDescendants()) do
+		if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+			local txt = string.upper(tostring(desc.Text or ""))
+			if string.find(txt, string.upper(teksSection), 1, true) then
+				local cur = desc
+				while cur and cur ~= scroll do
+					if string.lower(cur.Name) == "section" then
+						local secReal = findCI(cur, "SectionReal")
+						local secBtn = secReal and findCI(secReal, "SectionButton")
+						return cur, secBtn
+					end
+					cur = cur.Parent
+				end
+			end
+		end
+	end
+	return nil, nil
+end
+
+local function cariTombolToggleByTeks(sectionObj, teksToggle)
+	if not sectionObj then return nil end
+	for _, desc in ipairs(sectionObj:GetDescendants()) do
+		if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+			local txt = string.upper(tostring(desc.Text or ""))
+			if string.find(txt, string.upper(teksToggle), 1, true) then
+				local row = desc.Parent
+				local bestBtn = nil
+				for _ = 1, 4 do
+					if not row or row == sectionObj then break end
+					for _, child in ipairs(row:GetDescendants()) do
+						if child:IsA("TextButton") or child:IsA("ImageButton") then
+							if not bestBtn or child.AbsolutePosition.X > bestBtn.AbsolutePosition.X then
+								bestBtn = child
+							end
+						end
+					end
+					if bestBtn then
+						return bestBtn
+					end
+					row = row.Parent
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function getSection2Button(scroll4)
+	if not scroll4 then return nil end
+	local sections = {}
+	for _, c in ipairs(scroll4:GetChildren()) do
+		if string.lower(c.Name) == "section" then
+			table.insert(sections, c)
+		end
+	end
+	local sec2 = sections[INDEX_SECTION_STATUS]
+	local secReal = sec2 and findCI(sec2, "SectionReal")
+	return secReal and findCI(secReal, "SectionButton")
+end
+
+local function findVisibleButtonByText(targetText, root)
+	local searchRoot = root or playerGui
+	for _, obj in ipairs(searchRoot:GetDescendants()) do
+		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj ~= toggleBtn and isVisibleOnScreen(obj) then
+			if obj:IsA("TextButton") then
+				local btnText = tostring(obj.Text or "")
+				if string.find(string.upper(btnText), string.upper(targetText), 1, true) then
+					return obj
+				end
+			end
+			for _, lbl in ipairs(obj:GetDescendants()) do
+				if lbl:IsA("TextLabel") or lbl:IsA("TextButton") then
+					local lblText = tostring(lbl.Text or "")
+					if string.find(string.upper(lblText), string.upper(targetText), 1, true) then
+						return obj
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function tungguAman(detik, idSaatIni, onTick)
+	local sisa = detik
+	while sisa > 0 do
+		if not autoklikAktif or siklusId ~= idSaatIni then
+			return false
+		end
+		if onTick then
+			onTick(sisa)
+		end
+		local langkah = math.min(1, sisa)
+		task.wait(langkah)
+		sisa -= langkah
+	end
+	return autoklikAktif and (siklusId == idSaatIni)
+end
+
+-- Langkah 1 s.d. 5: Maximize -> Inventory -> Automation Gift -> Toggle -> LV/MUT -> Status & Control
+local function jalankanPersiapanAwal(idSaatIni)
+	setTeksTombol("ON | 1/6 Maximize...")
+	local main = getMainPanel()
+	local fsBtn = getFullscreenButton(main)
+	if fsBtn then
+		clickButton(fsBtn)
+		task.wait(0.35)
+	end
+	if not autoklikAktif or siklusId ~= idSaatIni then return false end
+
+	setTeksTombol("ON | 2/6 Inventory...")
+	main = getMainPanel()
+	local tabInv = cariTabByNamaAtauIndex(main, NAMA_TAB_INVENTORY, INDEX_TAB_INVENTORY_FALLBACK)
+	if tabInv then
+		clickButton(tabInv)
+	end
+
+	local ok1 = tungguAman(JEDA_INVENTORY_KE_GIFT, idSaatIni, function(sisa)
+		setTeksTombol(string.format("ON | 3/6 Gift (%ds)", sisa))
+	end)
+	if not ok1 then return false end
+
+	setTeksTombol("ON | 3/6 Buka Gift...")
+	main = getMainPanel()
+	local scrollInv = getActiveScrolLayersDenganTeks(main, TEKS_SECTION_GIFT, INDEX_TAB_INVENTORY_FALLBACK)
+	local sectionGift, secGiftBtn = cariSectionByTeks(scrollInv, TEKS_SECTION_GIFT)
+	if secGiftBtn then
+		clickButton(secGiftBtn)
+	end
+
+	local ok2 = tungguAman(JEDA_GIFT_KE_TOGGLE, idSaatIni, function(sisa)
+		setTeksTombol(string.format("ON | 4/6 Toggle (%ds)", sisa))
+	end)
+	if not ok2 then return false end
+
+	setTeksTombol("ON | 4/6 Auto Gift ON...")
+	local toggleGiftBtn = cariTombolToggleByTeks(sectionGift, TEKS_TOGGLE_GIFT)
+	if toggleGiftBtn then
+		clickButton(toggleGiftBtn)
+	end
+
+	local ok3 = tungguAman(JEDA_TOGGLE_KE_LVMUT, idSaatIni, function(sisa)
+		setTeksTombol(string.format("ON | 5/6 LV/MUT (%ds)", sisa))
+	end)
+	if not ok3 then return false end
+
+	setTeksTombol("ON | 5/6 Buka LV/MUT...")
+	main = getMainPanel()
+	local tabLvMut = cariTabByNamaAtauIndex(main, NAMA_TAB_LVMUT, INDEX_TAB_LVMUT_FALLBACK)
+	if tabLvMut then
+		clickButton(tabLvMut)
+	end
+
+	local ok4 = tungguAman(JEDA_LVMUT_KE_SECTION, idSaatIni, function(sisa)
+		setTeksTombol(string.format("ON | 5/6 Status (%ds)", sisa))
+	end)
+	if not ok4 then return false end
+
+	setTeksTombol("ON | 5/6 Status & Ctrl...")
+	main = getMainPanel()
+	local scroll4 = getScrolLayersKe(main, INDEX_SCROLLAYERS_LVMUT)
+	local secStatusBtn = getSection2Button(scroll4)
+	if secStatusBtn then
+		clickButton(secStatusBtn)
+		task.wait(0.35)
+	end
+
+	return autoklikAktif and (siklusId == idSaatIni)
+end
+
+-- Buka ulang LV/MUT & Status & Control HANYA jika tombol START maupun STOP belum terlihat
+local function pastikanStatusTerbukaJikaPerlu(idSaatIni)
+	local root = getMainPanel() or playerGui
+	if findVisibleButtonByText(TEXT_START, root) or findVisibleButtonByText(TEXT_STOP, root) then
+		return true
+	end
+
+	local main = getMainPanel()
+	local tabLvMut = cariTabByNamaAtauIndex(main, NAMA_TAB_LVMUT, INDEX_TAB_LVMUT_FALLBACK)
+	if tabLvMut then
+		clickButton(tabLvMut)
+	end
+
+	if not tungguAman(JEDA_LVMUT_KE_SECTION, idSaatIni, function(sisa)
+		setTeksTombol(string.format("ON | 6/6 Status (%ds)", sisa))
+	end) then return false end
+
+	main = getMainPanel()
+	local scroll4 = getScrolLayersKe(main, INDEX_SCROLLAYERS_LVMUT)
+	local secStatusBtn = getSection2Button(scroll4)
+	if secStatusBtn then
+		clickButton(secStatusBtn)
+		task.wait(0.35)
+	end
+
+	return autoklikAktif and (siklusId == idSaatIni)
+end
+
+-- Menunggu hingga tombol target terlihat lalu mengkliknya tanpa menutup section yang sudah terbuka
+local function tungguDanKlikLangkah6(teksTarget, idSaatIni, labelStatus)
+	local sudahInfo = false
+	local percobaan = 0
+
+	while autoklikAktif and siklusId == idSaatIni do
+		setTeksTombol("ON | 6/6 Klik " .. teksTarget .. "...")
+		local root = getMainPanel() or playerGui
+		local btn = findVisibleButtonByText(teksTarget, root)
+
+		if btn then
+			clickButton(btn)
+			return true
+		end
+
+		percobaan += 1
+		if percobaan == 1 or percobaan % 5 == 0 then
+			if not pastikanStatusTerbukaJikaPerlu(idSaatIni) then
+				return false
+			end
+		end
+
+		if not sudahInfo then
+			notif("MENUNGGU TOMBOL", "Mencari '" .. teksTarget .. "' (" .. labelStatus .. ")")
+			sudahInfo = true
+		end
+		task.wait(1)
+	end
+	return false
+end
+
+local function jalankanAlurUtama(idSaatIni)
+	-- Jeda awal 10 detik agar script & panel UI benar-benar aktif sebelum mulai langkah 1
+	local okAwal = tungguAman(JEDA_AWAL_DETIK, idSaatIni, function(sisa)
+		setTeksTombol(string.format("ON | Awal -> %s", formatWaktu(sisa)))
+	end)
+	if not okAwal then return end
+
+	if not jalankanPersiapanAwal(idSaatIni) then
+		return
+	end
+
+	local root = getMainPanel() or playerGui
+	local sudahBerjalan = (findVisibleButtonByText(TEXT_STOP, root) ~= nil) and (findVisibleButtonByText(TEXT_START, root) == nil)
+
+	while autoklikAktif and siklusId == idSaatIni do
+		if not sudahBerjalan then
+			if not tungguDanKlikLangkah6(TEXT_START, idSaatIni, "mulai siklus") then break end
+			notif("START DIKLIK", "Jeda 17:00 sebelum menekan STOP.")
+		else
+			sudahBerjalan = false
+			notif("STATUS SUDAH STOP/AKTIF", "Langsung hitung mundur 17:00 menuju klik STOP.")
+		end
+
+		-- Hitung mundur 17 menit menuju klik STOP
+		local okStop = tungguAman(JEDA_STOP_DETIK, idSaatIni, function(sisa)
+			setTeksTombol(string.format("ON | 6/6 STOP -> %s", formatWaktu(sisa)))
+		end)
+		if not okStop then break end
+
+		-- Klik STOP
+		if not tungguDanKlikLangkah6(TEXT_STOP, idSaatIni, "hentikan sementara") then break end
+		notif("STOP DIKLIK", "Jeda 00:05 sebelum menekan START lagi.")
+
+		-- Hitung mundur 5 detik menuju klik START berikutnya
+		local okStart = tungguAman(JEDA_ULANG_DETIK, idSaatIni, function(sisa)
+			setTeksTombol(string.format("ON | 6/6 START -> %s", formatWaktu(sisa)))
+		end)
+		if not okStart then break end
+	end
+end
+
+local function mulaiSiklusBaru()
+	siklusId += 1
+	local idBaru = siklusId
+	setVisualTombolAktif(true)
+	setTeksTombol(string.format("ON | Awal -> %s", formatWaktu(JEDA_AWAL_DETIK)))
+	notif("AUTOCLICK AKTIF", "Jeda awal 10 detik sebelum menjalankan langkah 1 -> 6.")
+	task.spawn(function()
+		jalankanAlurUtama(idBaru)
+	end)
+end
+
+local function buatTombolGui()
+	local namaGui = "AutoStartStopGui"
+	local lama = playerGui:FindFirstChild(namaGui)
+	if lama then lama:Destroy() end
+
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = namaGui
+	screenGui.ResetOnSpawn = false
+	screenGui.Parent = playerGui
+
+	local lebarBtn = 235
+	local btn = Instance.new("TextButton")
+	btn.Name = "ToggleAutoclick"
+	btn.Size = UDim2.new(0, lebarBtn, 0, 44)
+	btn.Position = UDim2.new(0.5, -(lebarBtn / 2), 0, 14)
+	btn.BackgroundColor3 = Color3.fromRGB(28, 145, 72) -- Langsung hijau (ON) saat pertama dibuat
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 13
+	btn.Text = string.format("ON | Awal -> %s", formatWaktu(JEDA_AWAL_DETIK))
+	btn.Active = true
+	btn.Draggable = true
+	btn.Parent = screenGui
+	toggleBtn = btn
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 8)
+	corner.Parent = btn
+
+	btn.MouseButton1Click:Connect(function()
+		autoklikAktif = not autoklikAktif
+		if autoklikAktif then
+			mulaiSiklusBaru()
+		else
+			siklusId += 1
+			setVisualTombolAktif(false)
+			notif("AUTOCLICK MATI", "Siklus autoklik dihentikan.")
+		end
+	end)
+end
+
+buatTombolGui()
+mulaiSiklusBaru()

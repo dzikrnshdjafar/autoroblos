@@ -6,6 +6,7 @@ local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
 
 -- Pengaturan jeda awal & tombol Start/Stop
 local JEDA_AWAL_DETIK = 10      -- Jeda 10 detik setelah script dieksekusi sebelum mulai langkah 1
+local JEDA_STEP_DETIK = 5       -- Jeda 5 detik di setiap perpindahan step
 local TEXT_START = "START"
 local TEXT_STOP = "STOP"
 local JEDA_STOP_DETIK = 17 * 60 -- 17 menit (1020 detik)
@@ -20,16 +21,16 @@ local NAMA_TAB_INVENTORY = "INVENTORY"
 local INDEX_TAB_INVENTORY_FALLBACK = 7
 local TEKS_SECTION_GIFT = "AUTOMATION GIFT"
 local TEKS_TOGGLE_GIFT = "AUTO GIFT 1 ENABLED"
-local JEDA_INVENTORY_KE_GIFT = 2
-local JEDA_GIFT_KE_TOGGLE = 1
-local JEDA_TOGGLE_KE_LVMUT = 2
+local JEDA_INVENTORY_KE_GIFT = JEDA_STEP_DETIK
+local JEDA_GIFT_KE_TOGGLE = JEDA_STEP_DETIK
+local JEDA_TOGGLE_KE_LVMUT = JEDA_STEP_DETIK
 
 -- LV/MUT & Status & Control
 local NAMA_TAB_LVMUT = "LV/MUT"
 local INDEX_TAB_LVMUT_FALLBACK = 4
 local INDEX_SCROLLAYERS_LVMUT = 4
 local INDEX_SECTION_STATUS = 2
-local JEDA_LVMUT_KE_SECTION = 2
+local JEDA_LVMUT_KE_SECTION = JEDA_STEP_DETIK
 
 local autoklikAktif = true
 local siklusId = 0
@@ -327,9 +328,11 @@ local function jalankanPersiapanAwal(idSaatIni)
 	local fsBtn = getFullscreenButton(main)
 	if fsBtn then
 		clickButton(fsBtn)
-		task.wait(0.35)
 	end
-	if not autoklikAktif or siklusId ~= idSaatIni then return false end
+	local okStep0 = tungguAman(JEDA_STEP_DETIK, idSaatIni, function(sisa)
+		setTeksTombol(string.format("ON | 2/6 Inv (%ds)", sisa))
+	end)
+	if not okStep0 then return false end
 
 	setTeksTombol("ON | 2/6 Inventory...")
 	main = getMainPanel()
@@ -385,10 +388,12 @@ local function jalankanPersiapanAwal(idSaatIni)
 	local secStatusBtn = getSection2Button(scroll4)
 	if secStatusBtn then
 		clickButton(secStatusBtn)
-		task.wait(0.35)
 	end
 
-	return autoklikAktif and (siklusId == idSaatIni)
+	local ok5 = tungguAman(JEDA_STEP_DETIK, idSaatIni, function(sisa)
+		setTeksTombol(string.format("ON | 6/6 Start (%ds)", sisa))
+	end)
+	return ok5
 end
 
 -- Buka ulang LV/MUT & Status & Control HANYA jika tombol START maupun STOP belum terlihat
@@ -451,7 +456,6 @@ local function tungguDanKlikLangkah6(teksTarget, idSaatIni, labelStatus)
 end
 
 local function jalankanAlurUtama(idSaatIni)
-	-- Jeda awal 10 detik agar script & panel UI benar-benar aktif sebelum mulai langkah 1
 	local okAwal = tungguAman(JEDA_AWAL_DETIK, idSaatIni, function(sisa)
 		setTeksTombol(string.format("ON | Awal -> %s", formatWaktu(sisa)))
 	end)
@@ -473,17 +477,14 @@ local function jalankanAlurUtama(idSaatIni)
 			notif("STATUS SUDAH STOP/AKTIF", "Langsung hitung mundur 17:00 menuju klik STOP.")
 		end
 
-		-- Hitung mundur 17 menit menuju klik STOP
 		local okStop = tungguAman(JEDA_STOP_DETIK, idSaatIni, function(sisa)
 			setTeksTombol(string.format("ON | 6/6 STOP -> %s", formatWaktu(sisa)))
 		end)
 		if not okStop then break end
 
-		-- Klik STOP
 		if not tungguDanKlikLangkah6(TEXT_STOP, idSaatIni, "hentikan sementara") then break end
 		notif("STOP DIKLIK", "Jeda 00:05 sebelum menekan START lagi.")
 
-		-- Hitung mundur 5 detik menuju klik START berikutnya
 		local okStart = tungguAman(JEDA_ULANG_DETIK, idSaatIni, function(sisa)
 			setTeksTombol(string.format("ON | 6/6 START -> %s", formatWaktu(sisa)))
 		end)
@@ -496,7 +497,7 @@ local function mulaiSiklusBaru()
 	local idBaru = siklusId
 	setVisualTombolAktif(true)
 	setTeksTombol(string.format("ON | Awal -> %s", formatWaktu(JEDA_AWAL_DETIK)))
-	notif("AUTOCLICK AKTIF", "Jeda awal 10 detik sebelum menjalankan langkah 1 -> 6.")
+	notif("AUTOCLICK AKTIF", "Jeda awal 10 detik, jeda per step 5 detik.")
 	task.spawn(function()
 		jalankanAlurUtama(idBaru)
 	end)
@@ -517,7 +518,7 @@ local function buatTombolGui()
 	btn.Name = "ToggleAutoclick"
 	btn.Size = UDim2.new(0, lebarBtn, 0, 44)
 	btn.Position = UDim2.new(0.5, -(lebarBtn / 2), 0, 14)
-	btn.BackgroundColor3 = Color3.fromRGB(28, 145, 72) -- Langsung hijau (ON) saat pertama dibuat
+	btn.BackgroundColor3 = Color3.fromRGB(28, 145, 72)
 	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	btn.Font = Enum.Font.GothamBold
 	btn.TextSize = 13

@@ -1,0 +1,329 @@
+local Players = game:GetService("Players")
+local StarterGui = game:GetService("StarterGui")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local GuiService = game:GetService("GuiService")
+local Workspace = game:GetService("Workspace")
+local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
+
+local JEDA_LOOP_DETIK = 10
+local TARGET_PET_TYPE = "EMBER ORANGE TABBY"
+local MAX_PET_AGE_EKSKLUSIF = 101 -- age < 101 (maksimal 100)
+local JEDA_ANTAR_PET = 0.45
+local OFFSET_Y_EXTRA = 2
+
+local loopAktif = true
+local loopId = 0
+local toggleBtn = nil
+
+local function notif(judul, pesan)
+	pcall(function()
+		StarterGui:SetCore("SendNotification", {
+			Title = judul,
+			Text = pesan,
+			Duration = 5
+		})
+	end)
+end
+
+local function setTeksTombol(teks)
+	if toggleBtn and toggleBtn.Parent then
+		toggleBtn.Text = teks
+	end
+end
+
+local function setVisualTombolAktif(aktif)
+	if not toggleBtn or not toggleBtn.Parent then return end
+	if aktif then
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(28, 145, 72)
+	else
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(185, 38, 38)
+		toggleBtn.Text = "PICKUP PET: OFF"
+	end
+end
+
+local function findCI(parent, name)
+	if not parent then return nil end
+	local exact = parent:FindFirstChild(name)
+	if exact then return exact end
+	local lower = string.lower(name)
+	for _, child in ipairs(parent:GetChildren()) do
+		if string.lower(child.Name) == lower then
+			return child
+		end
+	end
+	return nil
+end
+
+local function isGuiChainVisible(guiObj)
+	if not guiObj or not guiObj.Parent then return false end
+	if not guiObj:IsA("GuiObject") then return false end
+	if guiObj.AbsoluteSize.X <= 1 or guiObj.AbsoluteSize.Y <= 1 then return false end
+	local cur = guiObj
+	while cur and cur ~= playerGui do
+		if cur:IsA("GuiObject") and not cur.Visible then
+			return false
+		end
+		if cur:IsA("ScreenGui") and not cur.Enabled then
+			return false
+		end
+		cur = cur.Parent
+	end
+	return true
+end
+
+local function isWithinScreenBounds(x, y)
+	local cam = Workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+	local insetTop = GuiService:GetGuiInset().Y
+	return x >= 1 and x <= (vp.X - 1) and y >= (insetTop + 1) and y <= (vp.Y + insetTop - 1)
+end
+
+local function simulateTapOnScreen(obj)
+	if not obj or not isGuiChainVisible(obj) then return false end
+	local pos = obj.AbsolutePosition
+	local size = obj.AbsoluteSize
+	local insetTop = GuiService:GetGuiInset().Y
+	local centerX = pos.X + (size.X / 2)
+	local centerY = pos.Y + (size.Y / 2) + insetTop + OFFSET_Y_EXTRA
+
+	if not isWithinScreenBounds(centerX, centerY) then
+		return false
+	end
+
+	pcall(function()
+		VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, true, game, 1)
+		task.wait(0.05)
+		VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, false, game, 1)
+	end)
+	return true
+end
+
+local function klikElemen(obj)
+	if not obj then return false end
+	local fired = false
+	local events = { "MouseButton1Click", "MouseButton1Down", "MouseButton1Up", "Activated" }
+	for _, evName in ipairs(events) do
+		local ok, sig = pcall(function() return obj[evName] end)
+		if ok and sig then
+			if getconnections then
+				pcall(function()
+					for _, conn in ipairs(getconnections(sig)) do
+						pcall(function()
+							conn:Fire()
+							fired = true
+						end)
+					end
+				end)
+			end
+			if firesignal then
+				pcall(function()
+					firesignal(sig)
+					fired = true
+				end)
+			end
+		end
+	end
+	local tapped = simulateTapOnScreen(obj)
+	return fired or tapped
+end
+
+local function ambilAgeAngka(ageText)
+	local angkaStr = string.match(tostring(ageText or ""), "(%d+)")
+	return angkaStr and tonumber(angkaStr) or nil
+end
+
+local function memenuhiSyarat(petTypeText, petAgeText)
+	local upperType = string.upper(tostring(petTypeText or ""))
+	local cocokType = string.find(upperType, string.upper(TARGET_PET_TYPE), 1, true) ~= nil
+
+	local ageAngka = ambilAgeAngka(petAgeText)
+	local cocokAge = (ageAngka ~= nil) and (ageAngka < MAX_PET_AGE_EKSKLUSIF)
+
+	return cocokType or cocokAge, cocokType, cocokAge, ageAngka
+end
+
+local function getScrollingPetFrame()
+	local activePetUi = findCI(playerGui, "ACTIVEPETUI")
+	local frame = activePetUi and findCI(activePetUi, "Frame")
+	local main = frame and findCI(frame, "Main")
+	local petDisplay = main and findCI(main, "PETDISPLAY")
+	return petDisplay and findCI(petDisplay, "SCROLLINGFRAME")
+end
+
+local function cariTombolPickUp(itemFrame)
+	if not itemFrame then return nil end
+	local dropdown = findCI(itemFrame, "DROPDOWN")
+	local dMain1 = dropdown and findCI(dropdown, "MAIN")
+	local dMain2 = dMain1 and findCI(dMain1, "MAIN")
+	local pickupBtn = dMain2 and findCI(dMain2, "PICKUP_BUTTON")
+	local holder = pickupBtn and findCI(pickupBtn, "HOLDER")
+	local pMain = holder and findCI(holder, "MAIN")
+
+	local kandidat = {
+		pMain and findCI(pMain, "SENSOR"),
+		pMain and findCI(pMain, "TEXTLABEL"),
+		pMain,
+		pickupBtn
+	}
+
+	for _, obj in ipairs(kandidat) do
+		if obj and isGuiChainVisible(obj) then
+			return obj
+		end
+	end
+
+	for _, desc in ipairs(itemFrame:GetDescendants()) do
+		if isGuiChainVisible(desc) then
+			if string.find(string.upper(desc.Name), "PICKUP", 1, true) then
+				return desc
+			end
+			if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+				if string.find(string.upper(tostring(desc.Text or "")), "PICK UP", 1, true) then
+					return desc
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+local function bukaDropdownJikaPerlu(itemFrame)
+	local pickupTarget = cariTombolPickUp(itemFrame)
+	if pickupTarget then
+		return pickupTarget
+	end
+
+	local itemMain = findCI(itemFrame, "MAIN")
+	local sensor = findCI(itemFrame, "SENSOR") or (itemMain and findCI(itemMain, "SENSOR"))
+	local pemicu = sensor or itemMain or itemFrame
+	klikElemen(pemicu)
+	task.wait(0.2)
+
+	return cariTombolPickUp(itemFrame)
+end
+
+local function tungguAman(detik, idSaatIni)
+	local sisa = detik
+	while sisa > 0 do
+		if not loopAktif or loopId ~= idSaatIni then
+			return false
+		end
+		setTeksTombol(string.format("PICKUP ON | %ds", sisa))
+		local langkah = math.min(1, sisa)
+		task.wait(langkah)
+		sisa -= langkah
+	end
+	return loopAktif and (loopId == idSaatIni)
+end
+
+local function scanDanPickUpSekali(idSaatIni)
+	local scroll = getScrollingPetFrame()
+	if not scroll then
+		return 0, 0
+	end
+
+	local terambil = 0
+	local diperiksa = 0
+
+	local children = scroll:GetChildren()
+	for _, child in ipairs(children) do
+		if not loopAktif or loopId ~= idSaatIni then
+			break
+		end
+
+		local nameUpper = string.upper(child.Name)
+		if nameUpper ~= "PETTEMPLATE" and nameUpper ~= "UIPADDING" and nameUpper ~= "UILISTLAYOUT" and child:IsA("GuiObject") then
+			local petMain = findCI(child, "MAIN")
+			local typeLbl = petMain and findCI(petMain, "PET_TYPE")
+			local ageLbl = petMain and findCI(petMain, "PET_AGE")
+
+			if typeLbl or ageLbl then
+				diperiksa += 1
+				local typeText = typeLbl and tostring(typeLbl.Text or "") or ""
+				local ageText = ageLbl and tostring(ageLbl.Text or "") or ""
+				local lolos = memenuhiSyarat(typeText, ageText)
+
+				if lolos then
+					local btnPickUp = bukaDropdownJikaPerlu(child)
+					if btnPickUp and klikElemen(btnPickUp) then
+						terambil += 1
+						task.wait(JEDA_ANTAR_PET)
+					end
+				end
+			end
+		end
+	end
+
+	return diperiksa, terambil
+end
+
+local function jalankanLoop(idSaatIni)
+	while loopAktif and loopId == idSaatIni do
+		setTeksTombol("PICKUP ON | Cek...")
+		local diperiksa, terambil = scanDanPickUpSekali(idSaatIni)
+		if terambil > 0 then
+			notif("AUTO PICKUP PET", string.format("Diperiksa: %d | Pick Up: %d", diperiksa, terambil))
+		end
+
+		if not tungguAman(JEDA_LOOP_DETIK, idSaatIni) then
+			break
+		end
+	end
+end
+
+local function mulaiLoopBaru()
+	loopId += 1
+	local idBaru = loopId
+	setVisualTombolAktif(true)
+	setTeksTombol("PICKUP ON | Cek...")
+	notif("AUTO PICKUP AKTIF", "Scan otomatis setiap 10 detik.")
+	task.spawn(function()
+		jalankanLoop(idBaru)
+	end)
+end
+
+local function buatTombolGui()
+	local namaGui = "AutoPickupPetGui"
+	local lama = playerGui:FindFirstChild(namaGui)
+	if lama then lama:Destroy() end
+
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = namaGui
+	screenGui.ResetOnSpawn = false
+	screenGui.Parent = playerGui
+
+	local lebarBtn = 190
+	local btn = Instance.new("TextButton")
+	btn.Name = "TogglePickupPet"
+	btn.Size = UDim2.new(0, lebarBtn, 0, 38)
+	btn.AnchorPoint = Vector2.new(1, 1)
+	btn.Position = UDim2.new(1, -16, 1, -16) -- Ujung bawah kanan layar
+	btn.BackgroundColor3 = Color3.fromRGB(28, 145, 72)
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.Text = "PICKUP ON | Cek..."
+	btn.Active = true
+	btn.Draggable = true
+	btn.Parent = screenGui
+	toggleBtn = btn
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 8)
+	corner.Parent = btn
+
+	btn.MouseButton1Click:Connect(function()
+		loopAktif = not loopAktif
+		if loopAktif then
+			mulaiLoopBaru()
+		else
+			loopId += 1
+			setVisualTombolAktif(false)
+			notif("AUTO PICKUP MATI", "Loop auto pick up pet dihentikan.")
+		end
+	end)
+end
+
+buatTombolGui()
+mulaiLoopBaru()
